@@ -32,6 +32,8 @@ on:
         type: choice
         options: [windows-portable, linux-appimage, macos-dmg, all]
         default: windows-portable
+  push:
+    branches: ["testbuild/**"]
   pull_request_target:
     types: [labeled]
 
@@ -52,9 +54,9 @@ jobs:
   plan:
     name: Plan
     if: >-
-      github.repository_owner == 'tangency-labs' &&
-      (github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'build:'))
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+      github.repository_owner == 'GrumpyOldNerd' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || startsWith(github.event.label.name, 'build:'))
+    runs-on: ubuntu-24.04
     outputs:
       repo: ${{ steps.p.outputs.repo }}
       sha: ${{ steps.p.outputs.sha }}
@@ -71,15 +73,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          INPUT_REF: ${{ inputs.ref }}
-          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_REF: ${{ inputs.ref || github.sha }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'windows-portable' }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
           PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           LABEL: ${{ github.event.label.name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = workflow_dispatch ]; then
+          if [ "$EVENT" = workflow_dispatch ] || [ "$EVENT" = push ]; then
             repo="$GITHUB_REPOSITORY"
             ref="${INPUT_REF:-main}"
             enc="$(jq -rn --arg r "$ref" '$r|@uri')"
@@ -120,7 +122,7 @@ jobs:
     name: Windows portable
     needs: plan
     if: needs.plan.outputs.windows == 'true'
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: windows-2025
     permissions:
       contents: read
     concurrency:
@@ -243,7 +245,7 @@ jobs:
     name: Comment on the PR
     needs: [plan, windows, linux, macos]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.pr != ''
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: write
