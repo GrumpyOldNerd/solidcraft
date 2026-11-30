@@ -74,7 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref || github.sha }}
-          INPUT_PLATFORM: ${{ inputs.platform || 'windows-portable' }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'macos-dmg' }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
           PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -206,7 +206,7 @@ jobs:
     name: macOS dmg (Apple Silicon)
     needs: plan
     if: needs.plan.outputs.macos == 'true'
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: macos-15
     permissions:
       contents: read
     concurrency:
