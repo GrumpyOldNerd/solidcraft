@@ -254,6 +254,23 @@ millimetres, so changing the view scale does not change that extension.
 - **Elsewhere:** center mark, centermark.
 - **For translators:** a mark printed on the drawing, not the mouse pointer.
 
+### circular symmetry
+
+A Form's repetition of equal sectors around an axis, so that an edit to one sector is copied
+turned to all the others.
+
+Each control's partner is the control one sector further around; a control on the axis is its own
+partner and moves only along the axis.
+
+- **In SolidCraft:** `form.prototype.make_circular` (`axis` or `line`, `sectors`, `keep`,
+  `sector_point`, `tolerance`) sets it up; `form.prototype.inspect` reports `symmetry_axis`; a
+  Form's saved `symmetry` carries `circular`.
+- **Don't use:** rotational pattern, circular pattern (Circular Pattern copies features),
+  radial mirror.
+- **Elsewhere:** radial symmetry, rotational symmetry.
+- **For translators:** not Circular Pattern, which makes copies; this keeps one Form's sectors
+  alike.
+
 ### component
 
 A named container of bodies, sketches, construction geometry and other components that can be
@@ -1057,6 +1074,17 @@ sketch. The sketches and slabs are ordinary features in one timeline folder.
 - **For translators:** "section" is a cut through a mesh body that makes sketch geometry, not
   a section plane of Section Analysis, which only changes the view; "slabs" are the solid layers
   extruded between the planes.
+
+### sector
+
+One of the equal turns of a Form with circular symmetry: the part between one partner and the
+next around the axis.
+
+- **In SolidCraft:** `form.prototype.make_circular` `sectors` (2 to 64), keep `sector` with
+  `sector_point`; the symmetry row's **Circular** choice shows the sector count.
+- **Don't use:** segment (a Form's spans), slice, wedge.
+- **Elsewhere:** circular sector, repeat.
+- **For translators:** a geometric sector of a turn, not a business sector.
 
 ### settings profile
 

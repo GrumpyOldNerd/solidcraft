@@ -26,6 +26,26 @@ fn primitive(kind: Primitive, dimensions: [f64; 3], segments: [usize; 3], radii:
 fn block(dimensions: [f64; 3], segments: [usize; 3]) -> Net {
     primitive(Primitive::Box, dimensions, segments, [0.0; 2])
 }
+/// 48 controls: eight columns of six, 45 degrees apart, the first on +X.
+fn tube() -> Net {
+    primitive(Primitive::Tube, [40.0, 40.0, 30.0], [2, 2, 1], [20.0, 12.0])
+}
+/// Flat rings of eight controls at the given radii about Z, joined by quads.
+fn rings(radii: &[f64]) -> Net {
+    let mut net = Net::default();
+    for (ring, &r) in radii.iter().enumerate() {
+        for k in 0..8 {
+            net.points
+                .push(turned(45.0 * k as f64)(Vec3::new(r, 0.0, 0.0)));
+            if ring > 0 {
+                let (inner, outer, on) = (8 * (ring - 1), 8 * ring, (k + 1) % 8);
+                net.faces
+                    .push(vec![inner + k, outer + k, outer + on, inner + on]);
+            }
+        }
+    }
+    net
+}
 /// The cage once for each map, as separate pieces.
 fn pieces(net: &Net, maps: &[&dyn Fn(Vec3) -> Vec3]) -> Net {
     let mut out = Net::default();
@@ -39,6 +59,10 @@ fn pieces(net: &Net, maps: &[&dyn Fn(Vec3) -> Vec3]) -> Net {
         );
     }
     out
+}
+fn turned(degrees: f64) -> impl Fn(Vec3) -> Vec3 {
+    let (s, c) = det::sin_cos(degrees.to_radians());
+    move |p| Vec3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
 }
 fn across_x(p: Vec3) -> Vec3 {
     Vec3::new(-p.x, p.y, p.z)
@@ -56,6 +80,9 @@ fn find(net: &Net, wanted: impl Fn(Vec3) -> bool) -> usize {
 }
 fn plane(normal: Vec3, offset: f64) -> MirrorPlane {
     MirrorPlane::new(normal, offset).unwrap()
+}
+fn about_z(sectors: usize) -> CircularAxis {
+    CircularAxis::new(Vec3::ZERO, Vec3::Z, sectors).unwrap()
 }
 fn assert_points(after: &[Vec3], expected: &Net) {
     assert_eq!(after.len(), expected.points.len());
@@ -404,7 +431,12 @@ fn parts_moved_far_away_keep_their_pairs() {
         for p in net.points.iter_mut().filter(|p| moves(**p)) {
             *p += by;
         }
-        let pairing = pair(net.view(), &plane(Vec3::X, 0.0), &mut Work::new()).unwrap();
+        let pairing = pair(
+            net.view(),
+            &SymmetryMap::Mirror(plane(Vec3::X, 0.0)),
+            &mut Work::new(),
+        )
+        .unwrap();
         assert_eq!(pairing.partners, nearest(&original, across_x));
     };
     let sheet = |rows: usize| {
@@ -452,7 +484,6 @@ fn separate_halves_pair_with_each_other() {
     );
     assert_points(&made.points, &original);
 }
-
 /// Two halves 0.6 mm apart, the right one moved by 0.1 mm, so that every control misses its partner, and
 /// one corner of each 0.1 mm across the plane: each half still pairs with the other one, not with
 /// itself.
@@ -518,5 +549,306 @@ fn a_plane_through_the_corners_of_both_halves_is_refused() {
     assert_eq!(
         tilted(3.0).unwrap().partners,
         nearest(&net, |p| Vec3::new(p.x, -p.y, p.z))
+    );
+}
+
+/// The column of six controls on +X pulled by (9, 3, 2), the one a quarter turn on kept.
+#[test]
+fn a_pulled_sector_returns_to_the_kept_one() {
+    let original = tube();
+    let mut net = original.clone();
+    let pull = Vec3::new(9.0, 3.0, 2.0);
+    net.points
+        .iter_mut()
+        .filter(|p| p.x > 1.0 && p.y.abs() < 1e-9)
+        .for_each(|p| *p += pull);
+    let quarter = find(&original, |p| p.y > 1.0 && p.x.abs() < 1e-9);
+    let made = repeated(net.view(), about_z(8), CircularKeep::Sector(quarter), 1e-6).unwrap();
+    assert_points(&made.points, &original);
+    assert_eq!(made.points[quarter], original.points[quarter]);
+    assert_eq!(made.partners, nearest(&original, turned(45.0)));
+    // A pulled control misses its partner, and so does the control turned onto it.
+    let report = made.report;
+    assert_eq!(
+        (report.groups, report.fixed, report.moved, report.mismatched),
+        (6, 0, 6, 12)
+    );
+    assert!((report.largest_move - 94.0_f64.sqrt()).abs() < 1e-12);
+    // Averaged, every sector takes an eighth of the pull, turned with it.
+    let averaged = repeated(net.view(), about_z(8), CircularKeep::Average, 1e-6).unwrap();
+    let first = find(&original, |p| p.x > 1.0 && p.y.abs() < 1e-9);
+    assert!(averaged.points[first].dist(original.points[first] + pull / 8.0) < 1e-12);
+}
+
+#[test]
+fn a_refused_number_of_sectors_names_the_ones_that_fit() {
+    let refused =
+        |net: &Net, axis| repeated(net.view(), axis, CircularKeep::Average, 1e-6).unwrap_err();
+    // A tube's faces also repeat 12 and 24 times when a turn about the axis goes with one around the
+    // tube's own section; that is no turn about the axis.
+    for sectors in [3, 5, 6, 12, 16, 24] {
+        assert_eq!(
+            refused(&tube(), about_z(sectors)),
+            Unsymmetric::NotRepeated {
+                sectors,
+                fits: Some(vec![2, 4, 8])
+            }
+        );
+    }
+    for sectors in [2, 4, 8] {
+        let report = repeated(tube().view(), about_z(sectors), CircularKeep::Average, 1e-6)
+            .unwrap()
+            .report;
+        assert_eq!(
+            (report.groups, report.fixed, report.moved, report.mismatched),
+            (48 / sectors, 0, 0, 0)
+        );
+    }
+    // The square grids of the cylinder's caps repeat four times; their centres lie on the axis.
+    let cylinder = primitive(Primitive::Cylinder, [40.0, 40.0, 30.0], [1, 2, 1], [0.0; 2]);
+    // A centre dragged off the axis changes nothing, since it would be put back.
+    let centre = find(&cylinder, |p| p.x == 0.0 && p.y == 0.0);
+    let mut dragged = cylinder.clone();
+    dragged.points[centre].x = 1.0;
+    for net in [&cylinder, &dragged] {
+        assert_eq!(
+            refused(net, about_z(8)),
+            Unsymmetric::NotRepeated {
+                sectors: 8,
+                fits: Some(vec![2, 4])
+            }
+        );
+    }
+    assert_eq!(
+        repeated(cylinder.view(), about_z(4), CircularKeep::Average, 1e-6)
+            .unwrap()
+            .report
+            .fixed,
+        2
+    );
+    // A cube turns three times about its diagonal. That is no turn about Z, also when the top has
+    // drifted by 0.1 mm.
+    let mut cube = block([20.0; 3], [1, 1, 1]);
+    for p in cube.points.iter_mut().filter(|p| p.z > 0.0) {
+        p.x += 0.1;
+    }
+    assert_eq!(
+        refused(&cube, about_z(3)),
+        Unsymmetric::NotRepeated {
+            sectors: 3,
+            fits: Some(vec![2, 4])
+        }
+    );
+    // Four turns of the ring's faces also lead around an axis across the ring, but not by quarters.
+    let ring = primitive(Primitive::Torus, [1.0; 3], [1, 1, 1], [20.0, 7.0]);
+    assert_eq!(
+        refused(&ring, CircularAxis::new(Vec3::ZERO, Vec3::X, 4).unwrap()),
+        Unsymmetric::NotRepeated {
+            sectors: 4,
+            fits: Some(vec![2])
+        }
+    );
+    let beside = CircularAxis::new(Vec3::X * 100.0, Vec3::Z, 4).unwrap();
+    assert_eq!(refused(&tube(), beside), Unsymmetric::AxisMisses);
+}
+
+/// A closed 4 by 4 grid turned by quarters about its control (0, 0). Controls (2, 0) and (0, 2) change
+/// places, so they return after two quarters. The others lie a quarter turn apart.
+#[test]
+fn groups_that_close_early_are_refused() {
+    let id = |i: i32, j: i32| (4 * i.rem_euclid(4) + j.rem_euclid(4)) as usize;
+    let mut points = vec![Vec3::ZERO; 16];
+    points[id(0, 0)] = Vec3::Z * -5.0;
+    points[id(2, 2)] = Vec3::Z * 10.0;
+    points[id(2, 0)] = Vec3::new(1.0, 0.0, 5.0);
+    points[id(0, 2)] = Vec3::new(-1.0, 0.0, 5.0);
+    for (i, j, p) in [
+        (1, 0, Vec3::X * 10.0),
+        (1, 1, Vec3::new(10.0, 10.0, 0.0)),
+        (2, 1, Vec3::new(30.0, 0.0, 5.0)),
+    ] {
+        points[id(i, j)] = p;
+        points[id(-j, i)] = turned(90.0)(p);
+        points[id(-i, -j)] = turned(180.0)(p);
+        points[id(j, -i)] = turned(270.0)(p);
+    }
+    let cells = (0..4).flat_map(|i| (0..4).map(move |j| (i, j)));
+    let faces = cells
+        .map(|(i, j)| vec![id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)])
+        .collect();
+    let net = Net { points, faces };
+    let map = SymmetryMap::Circular(about_z(4));
+    assert!(matches!(
+        pair(net.view(), &map, &mut Work::new()),
+        Err(Unpaired::Layout)
+    ));
+}
+
+/// Both poles of the sphere belong on the axis, so neither can name a sector.
+#[test]
+fn poles_go_onto_the_axis() {
+    let mut net = primitive(Primitive::Sphere, [40.0; 3], [1, 1, 1], [0.0; 2]);
+    let (north, south) = (0, net.points.len() - 1);
+    assert_eq!(net.points[north], Vec3::Z * 20.0);
+    net.points[north] += Vec3::new(300.0, -200.0, 5.0);
+    let made = repeated(net.view(), about_z(4), CircularKeep::Average, 1e-6).unwrap();
+    assert_eq!(made.points[north], Vec3::Z * 25.0);
+    assert_eq!((made.report.fixed, made.report.mismatched), (2, 1));
+    for (control, why) in [
+        (north, Unsymmetric::NoSector),
+        (south, Unsymmetric::NoSector),
+        (south + 1, Unsymmetric::NoControl),
+    ] {
+        let keep = CircularKeep::Sector(control);
+        assert_eq!(
+            repeated(net.view(), about_z(4), keep, 1e-6).unwrap_err(),
+            why
+        );
+    }
+}
+
+/// A hub ring of radius 0.5 whose controls drifted 0.3 mm sideways, one way and the other in turn:
+/// none of them is about one sector on from the last, yet the layout repeats, and the drifts cancel.
+#[test]
+fn a_ring_drifted_near_the_axis_only_mismatches() {
+    let original = rings(&[0.5, 10.0, 20.0]);
+    let mut net = original.clone();
+    for (k, p) in net.points.iter_mut().take(8).enumerate() {
+        *p += Vec3::new(-p.y, p.x, 0.0) / 0.5 * if k % 2 == 0 { 0.3 } else { -0.3 };
+    }
+    let made = repeated(net.view(), about_z(8), CircularKeep::Average, 0.01).unwrap();
+    assert_eq!(made.partners, nearest(&original, turned(45.0)));
+    assert_eq!((made.report.fixed, made.report.mismatched), (0, 8));
+    assert_points(&made.points, &original);
+}
+
+#[test]
+fn a_ring_within_the_tolerance_of_the_axis_still_turns() {
+    let net = rings(&[0.005, 10.0]);
+    let made = repeated(net.view(), about_z(8), CircularKeep::Average, 0.01).unwrap();
+    assert_eq!(made.partners, nearest(&net, turned(45.0)));
+    assert_eq!((made.report.fixed, made.report.mismatched), (0, 0));
+}
+
+/// Four blades 10 mm out, a quarter turn apart, the tip of the second one pulled.
+#[test]
+fn separate_blades_turn_onto_each_other() {
+    let blade = pieces(
+        &block([8.0, 2.0, 1.0], [2, 1, 1]),
+        &[&|p| p + Vec3::X * 10.0],
+    );
+    let original = pieces(
+        &blade,
+        &[&turned(0.0), &turned(90.0), &turned(180.0), &turned(270.0)],
+    );
+    let mut net = original.clone();
+    let tip = find(&original, |p| p.y > 13.0);
+    net.points[tip] += Vec3::new(0.5, 2.0, 0.0);
+    let made = repeated(net.view(), about_z(4), CircularKeep::Sector(0), 1e-6).unwrap();
+    assert_eq!(made.partners, nearest(&original, turned(90.0)));
+    assert_eq!(
+        (
+            made.report.groups,
+            made.report.fixed,
+            made.report.mismatched
+        ),
+        (blade.points.len(), 0, 2)
+    );
+    assert_points(&made.points, &original);
+
+    // Twice around, the edges do not lead from the kept blade to the two beside it. Of those the one
+    // nearer by angle counts, at 90 degrees for a control at 4.
+    let mut net = original.clone();
+    let tip = find(&original, |p| p.y < -13.0);
+    net.points[tip].y -= 2.0;
+    let kept = CircularKeep::Sector(find(&original, |p| p.x > 13.0 && p.y > 0.0));
+    let made = repeated(net.view(), about_z(2), kept, 1e-6).unwrap();
+    assert_points(&made.points, &original);
+}
+
+/// The long edges run 157 degrees around the axis, from (10, 2) to (-10, 2), and nothing is folded.
+#[test]
+fn a_slender_bar_repeats_twice() {
+    let bar = block([20.0, 4.0, 2.0], [1, 1, 1]);
+    let made = repeated(bar.view(), about_z(2), CircularKeep::Average, 1e-6).unwrap();
+    assert_eq!(made.partners, nearest(&bar, turned(180.0)));
+    assert_points(&made.points, &bar);
+}
+
+/// A quarter around the control at 0 degrees ends at 45: the control there is kept, pulled out to 25
+/// mm, and not the one at -45 degrees.
+#[test]
+fn the_kept_sector_reaches_half_a_sector_either_side() {
+    let original = rings(&[10.0, 20.0]);
+    let mut net = original.clone();
+    net.points[9] = original.points[9] * 1.25;
+    let made = repeated(net.view(), about_z(4), CircularKeep::Sector(8), 1e-6).unwrap();
+    let mut expected = original;
+    for k in [9, 11, 13, 15] {
+        expected.points[k] = expected.points[k] * 1.25;
+    }
+    assert_points(&made.points, &expected);
+}
+
+/// Flat rings of radius 10 and 20, repeated about x = 12. The column at -X lies 22 and 32 mm from
+/// that axis and repeats, although the whole inner ring lies on that side of the axis, its
+/// control at +X at the very same angle. At +X the outer control lies 8 mm from the axis on one side
+/// and its neighbour 2 mm on the other, so the turned edges would cross on the axis.
+#[test]
+fn an_axis_off_the_middle_keeps_a_sector_or_refuses() {
+    let net = rings(&[10.0, 20.0]);
+    let axis = CircularAxis::new(Vec3::X * 12.0, Vec3::Z, 8).unwrap();
+    let made = |keep| repeated(net.view(), axis, keep, 1e-6);
+    let mut expected = rings(&[22.0, 32.0]);
+    for p in &mut expected.points {
+        *p += Vec3::X * 12.0;
+    }
+    assert_points(&made(CircularKeep::Sector(12)).unwrap().points, &expected);
+    assert_eq!(
+        made(CircularKeep::Sector(8)).unwrap_err(),
+        Unsymmetric::Folded
+    );
+    // Averaged, the rings move to the axis.
+    let mut expected = net.clone();
+    for p in &mut expected.points {
+        *p += Vec3::X * 12.0;
+    }
+    assert_points(&made(CircularKeep::Average).unwrap().points, &expected);
+}
+
+/// The outer control at 90 degrees drifted to the angle of the one at 0: whichever of the two names
+/// the sector stays.
+#[test]
+fn the_named_control_stays() {
+    let mut net = rings(&[10.0, 20.0]);
+    net.points[10] = Vec3::new(26.0, 1e-11, 0.0);
+    for (control, radius) in [(8, 20.0), (10, 26.0)] {
+        let made = repeated(net.view(), about_z(4), CircularKeep::Sector(control), 1e-6).unwrap();
+        assert_eq!(made.points[control], net.points[control]);
+        assert!(made.kept[control] && !made.kept[18 - control]);
+        for (k, copy) in [(0, 8), (90, 10), (180, 12), (270, 14)] {
+            let place = turned(f64::from(k))(Vec3::X * radius);
+            // The copy at 90 degrees drifted to 0 and turns on from there.
+            let from = if control == 10 { -90.0 } else { 0.0 };
+            assert!(made.points[copy].dist(turned(from)(place)) < 1e-9);
+        }
+    }
+}
+
+/// A hub control dragged exactly onto the axis: the other sectors put it back.
+#[test]
+fn a_control_dragged_onto_the_axis_returns() {
+    let original = rings(&[10.0, 20.0]);
+    let mut net = original.clone();
+    net.points[0] = Vec3::ZERO;
+    for control in [8, 9, 12] {
+        let made = repeated(net.view(), about_z(8), CircularKeep::Sector(control), 1e-6).unwrap();
+        assert_eq!(made.report.fixed, 0);
+        assert_points(&made.points, &original);
+    }
+    // On the axis it has no angle, so it cannot name a sector itself.
+    assert_eq!(
+        repeated(net.view(), about_z(8), CircularKeep::Sector(0), 1e-6).unwrap_err(),
+        Unsymmetric::NoSector
     );
 }

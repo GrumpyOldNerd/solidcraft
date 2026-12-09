@@ -1,6 +1,7 @@
 //! Modal tool previews are computed on copies and accepted only for current inputs.
 use super::*;
 
+mod circular_panel;
 mod mirror_panel;
 mod pipe_panel;
 
@@ -16,6 +17,7 @@ pub(super) enum Mode {
     EraseFill,
     Fill,
     Flatten,
+    MakeCircular,
     MakeSymmetric,
     Match,
     Pipe,
@@ -33,6 +35,7 @@ impl Mode {
             Self::EraseFill => "forms.prototype.erase_and_fill",
             Self::Fill => "forms.prototype.fill_hole",
             Self::Flatten => "forms.prototype.flatten",
+            Self::MakeCircular => "forms.circular.make_circular",
             Self::MakeSymmetric => "forms.symmetry.make_symmetric",
             Self::Match => "forms.prototype.match",
             Self::Pipe => "cmd.form.pipe",
@@ -76,6 +79,7 @@ pub(super) struct State {
     surface_mapping: usize,
     pipe: Option<pipe_panel::Inputs>,
     mirror: Option<mirror_panel::Inputs>,
+    circular: Option<circular_panel::Inputs>,
     surface_partition: bool,
     surface_segments: [String; 2],
     match_adjacent: usize,
@@ -225,7 +229,7 @@ pub(super) fn unavailable(app: &SolveApp, mode: Mode) -> Option<&'static str> {
     if let Some(reason) = form_state_unavailable(form, Some(mode)) {
         return Some(reason);
     }
-    if mode == Mode::MakeSymmetric {
+    if matches!(mode, Mode::MakeSymmetric | Mode::MakeCircular) {
         if form.hierarchy.is_some() {
             return Some("forms.symmetry.unrefined_required");
         }
@@ -434,6 +438,7 @@ pub(super) fn start(app: &mut SolveApp, mode: Mode) {
         surface_mapping: 0,
         pipe: (mode == Mode::Pipe).then(|| pipe_panel::Inputs::new(app)),
         mirror: (mode == Mode::MakeSymmetric).then(|| mirror_panel::Inputs::new(app)),
+        circular: (mode == Mode::MakeCircular).then(|| circular_panel::Inputs::new(app)),
         surface_partition: form.profile.as_ref().map_or(app.preferences.forms_surface_partition, |p| p.partition),
         surface_segments: form.profile.as_ref().map_or(["2".into(), "2".into()], |p| p.segments.map(|v| v.to_string())),
         match_adjacent: usize::from(form.matching.as_ref().map_or(app.preferences.forms_match_adjacent, |m| m.adjacent_faces)),
@@ -503,6 +508,9 @@ fn params(app: &SolveApp, state: &State) -> Result<serde_json::Value, String> {
     }
     if state.mode == Mode::MakeSymmetric {
         return mirror_panel::params(app, state);
+    }
+    if state.mode == Mode::MakeCircular {
+        return circular_panel::params(app, state);
     }
     if state.mode == Mode::Surface {
         let (body, _) = state.supports.get(state.support).ok_or_else(|| tr!(app, "forms.prototype.surface_required").to_owned())?;
@@ -638,6 +646,9 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if state.mode == Mode::MakeSymmetric {
         mirror_panel::show(app, ui, &mut state);
+    }
+    if state.mode == Mode::MakeCircular {
+        circular_panel::show(app, ui, &mut state);
     }
     if matches!(state.mode, Mode::Match | Mode::Surface) {
         let bodies: Vec<_> = state.supports.iter().map(|(name, _)| name.as_str()).collect();
@@ -1816,21 +1827,72 @@ mod tests {
         refined.run("form.prototype.refine", json!({"faces":[0],"counts":[2,1]})).unwrap();
         assert_eq!(unavailable(&refined, Mode::MakeSymmetric), Some("forms.symmetry.unrefined_required"));
     }
-    /// x = 5 is parallel to the Form's YZ plane.
     #[test]
-    fn the_reopened_mirror_panel_keeps_a_plane_that_is_not_the_forms_own() {
+    fn make_circular_panel_requests_the_axis_count_and_kept_sector_and_applies_one_edit() {
         let mut app = SolveApp::new(Default::default(), Default::default());
-        app.run("form.prototype.create", json!({"primitive":"box","segments":[2,1,1],"levels":0})).unwrap();
-        let plane = json!({"origin":[5.0,0.0,0.0],"normal":[1.0,0.0,0.0]});
-        app.run("form.prototype.make_symmetric", json!({"plane":plane})).unwrap();
-        let symmetry = app.session.forms_prototype.as_ref().unwrap().symmetry.clone();
-        start(&mut app, Mode::MakeSymmetric);
-        let state = app.forms_prototype.tool_panel.take().unwrap();
-        let reopened = params(&app, &state).unwrap()["make_symmetric"].clone();
-        assert_eq!((&reopened["plane"], reopened.get("axis")), (&plane, None));
-        app.run("form.prototype.tool.cancel", json!({})).unwrap();
-        app.run("form.prototype.make_symmetric", reopened).unwrap();
-        assert_eq!(app.session.forms_prototype.as_ref().unwrap().symmetry, symmetry);
+        app.run("form.prototype.create", json!({"primitive":"tube","dimensions":[40,40,30],"radii":[20,12],"segments":[2,1,1],"levels":0})).unwrap();
+        let f = app.session.forms_prototype.as_ref().unwrap();
+        let point = f.cage.points.iter().position(|p| p.x > 15.0 && p.y.abs() < 1e-9).unwrap();
+        let pulled = f.cage.points.iter().position(|p| p.y > 15.0 && p.x.abs() < 1e-9).unwrap();
+        let (kept, p) = (f.cage.points[point], f.cage.points[pulled]);
+        app.run("form.prototype.set_vertices", json!({"vertices":[pulled],"positions":[[p.x,p.y + 5.0,p.z]]})).unwrap();
+        start(&mut app, Mode::MakeCircular);
+        let mut state = app.forms_prototype.tool_panel.take().unwrap();
+        assert_eq!(params(&app, &state).unwrap(), json!({"make_circular":{"axis":2,"sectors":4,"keep":"average"}}));
+        let inputs = state.circular.as_mut().unwrap();
+        inputs.keep = 1;
+        // Nothing was selected when the tool opened, so no sector can be kept.
+        assert!(params(&app, &state).is_err());
+        let inputs = state.circular.as_mut().unwrap();
+        inputs.point = Some(point);
+        inputs.sectors = "8".into();
+        assert_eq!(params(&app, &state).unwrap(), json!({"make_circular":{"axis":2,"sectors":8,"keep":"sector","sector_point":point}}));
+        for sectors in ["1", "65", "2.5"] {
+            state.circular.as_mut().unwrap().sectors = sectors.into();
+            assert!(params(&app, &state).is_err(), "{sectors}");
+        }
+        let inputs = state.circular.as_mut().unwrap();
+        inputs.sectors = "8".into();
+        inputs.axis = 3;
+        assert!(params(&app, &state).is_err());
+        state.circular.as_mut().unwrap().axis = 2;
+        let given = params(&app, &state).unwrap();
+        update_request(&mut state, Ok(given.clone()), 0.0);
+        compute_sync(&mut app, &mut state, given);
+        assert!(can_apply(&state));
+        assert!(app.run("form.prototype.tool.apply", json!({})).is_ok());
+        let f = app.session.forms_prototype.as_ref().unwrap();
+        assert_eq!(f.cage.points[point], kept);
+        assert!(f.cage.points[pulled].dist(p) < 1e-9);
+        assert_eq!(f.symmetry.as_ref().and_then(|s| s.circular).map(|c| c.sectors), Some(8));
+        assert_eq!(f.inspect()["undo"], 2);
+        let mut refined = SolveApp::new(Default::default(), Default::default());
+        refined.run("form.prototype.create", json!({"levels":1})).unwrap();
+        refined.run("form.prototype.refine", json!({"faces":[0],"counts":[2,1]})).unwrap();
+        assert_eq!(unavailable(&refined, Mode::MakeCircular), Some("forms.symmetry.unrefined_required"));
+    }
+    /// x = 5 is parallel to the Form's YZ plane, and the axis through (5, 0, 0) to its Z axis.
+    #[test]
+    fn reopened_symmetry_panels_keep_a_plane_or_axis_that_is_not_the_forms_own() {
+        for (mode, command, given, key, kept) in [
+            (Mode::MakeSymmetric, "make_symmetric", json!({}), "plane", json!({"origin":[5.0,0.0,0.0],"normal":[1.0,0.0,0.0]})),
+            (Mode::MakeCircular, "make_circular", json!({"sectors":2}), "line", json!({"origin":[5.0,0.0,0.0],"dir":[0.0,0.0,1.0]})),
+        ] {
+            let mut app = SolveApp::new(Default::default(), Default::default());
+            app.run("form.prototype.create", json!({"primitive":"box","segments":[2,1,1],"levels":0})).unwrap();
+            let command_id = format!("form.prototype.{command}");
+            let mut given = given;
+            given[key] = kept.clone();
+            app.run(&command_id, given).unwrap();
+            let symmetry = app.session.forms_prototype.as_ref().unwrap().symmetry.clone();
+            start(&mut app, mode);
+            let state = app.forms_prototype.tool_panel.take().unwrap();
+            let reopened = params(&app, &state).unwrap()[command].clone();
+            assert_eq!((&reopened[key], reopened.get("axis")), (&kept, None));
+            app.run("form.prototype.tool.cancel", json!({})).unwrap();
+            app.run(&command_id, reopened).unwrap();
+            assert_eq!(app.session.forms_prototype.as_ref().unwrap().symmetry, symmetry);
+        }
     }
     #[test]
     fn late_results_cannot_replace_a_cancelled_and_reopened_tool() {
