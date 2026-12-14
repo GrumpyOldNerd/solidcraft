@@ -1,0 +1,8 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "P"}},
+  {"command": "sketch.line", "params": {"points": [[0, 0], [10, 0], [10, 30], [25, 30], [25, 40], [-15, 40], [-15, 30], [0, 30], [0, 0]]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "form.extrude", "params": {"sketch": 1, "distance": 10, "segments": 16, "layers": 1, "caps": false}},
+  {"command": "form.prototype.commit", "params": {"name": "F", "tolerance": 0.01}},
+  {"command": "inspect.measure", "params": {}}
+]}

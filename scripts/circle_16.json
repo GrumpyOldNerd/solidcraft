@@ -1,0 +1,8 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "P"}},
+  {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 10}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "form.extrude", "params": {"sketch": 1, "distance": 10, "segments": 16, "layers": 1}},
+  {"command": "form.prototype.commit", "params": {"name": "F", "tolerance": 0.01}},
+  {"command": "inspect.measure", "params": {}}
+]}

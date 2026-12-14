@@ -1,0 +1,8 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "P"}},
+  {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [40, 30]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "form.extrude", "params": {"sketch": 1, "distance": 10, "segments": 14, "layers": 1, "caps": false}},
+  {"command": "form.prototype.commit", "params": {"name": "F", "tolerance": 0.01}},
+  {"command": "inspect.measure", "params": {}}
+]}

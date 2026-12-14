@@ -1,0 +1,11 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "P"}},
+  {"command": "sketch.line", "params": {"points": [[0, 0], [40, 0]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [40, 8], "start": [40, 0], "end": [40, 16]}},
+  {"command": "sketch.line", "params": {"points": [[40, 16], [0, 16]]}},
+  {"command": "sketch.line", "params": {"points": [[0, 16], [0, 0]]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "form.extrude", "params": {"sketch": 1, "distance": 10, "segments": 48, "layers": 1}},
+  {"command": "form.prototype.commit", "params": {"name": "F", "tolerance": 0.01}},
+  {"command": "inspect.measure", "params": {}}
+]}

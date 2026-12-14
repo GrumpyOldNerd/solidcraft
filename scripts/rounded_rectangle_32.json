@@ -1,0 +1,15 @@
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "P"}},
+  {"command": "sketch.line", "params": {"points": [[5, 0], [35, 0]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [35, 5], "start": [35, 0], "end": [40, 5]}},
+  {"command": "sketch.line", "params": {"points": [[40, 5], [40, 25]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [35, 25], "start": [40, 25], "end": [35, 30]}},
+  {"command": "sketch.line", "params": {"points": [[35, 30], [5, 30]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [5, 25], "start": [5, 30], "end": [0, 25]}},
+  {"command": "sketch.line", "params": {"points": [[0, 25], [0, 5]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [5, 5], "start": [0, 5], "end": [5, 0]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "form.extrude", "params": {"sketch": 1, "distance": 10, "segments": 32, "layers": 1}},
+  {"command": "form.prototype.commit", "params": {"name": "F", "tolerance": 0.01}},
+  {"command": "inspect.measure", "params": {}}
+]}
