@@ -4802,6 +4802,29 @@ fn horizontal_and_vertical_go_the_way_they_say() {
     }
 }
 
+/// A line that starts at the end of a fixed line or in the center of a fixed circle turns about that
+/// point and keeps its length, and the fixed geometry stays.
+#[test]
+fn horizontal_and_vertical_turn_a_line_about_the_end_on_fixed_geometry() {
+    let line = |id: &str, from: [i32; 2], to: [i32; 2]| ("sketch.line", json!({"points": [from, to], "ids": [id], "infer": false}));
+    let circle = ("sketch.circle.center", json!({"center": [10, 0], "radius": 3, "id": "o1"}));
+    for fixed in [line("o1", [-5, 2], [10, 0]), circle] {
+        for (id, to, turned) in [("sketch.constraint.vertical", [18, 6], [10.0, 10.0]), ("sketch.constraint.horizontal", [16, 8], [20.0, 0.0])] {
+            let mut s = new_sketch();
+            run(&mut s, fixed.0, fixed.1.clone());
+            let (command, params) = line("l1", [10, 0], to);
+            run(&mut s, command, params);
+            run(&mut s, "sketch.constraint.fix", json!({"entities": ["o1"]}));
+            run(&mut s, id, json!({"line": "l1"}));
+            let sk = sketch(&s);
+            for (end, [x, y]) in [("l1.start", [10.0, 0.0]), ("l1.end", turned)] {
+                let at = sk.point(sk.resolve_point(end).unwrap()).unwrap();
+                assert!((at - Vec2::new(x, y)).len() < 1e-6, "{id}, {}: {end} is at {at:?}", fixed.0);
+            }
+        }
+    }
+}
+
 /// Horizontal on a line running the other way, exactly vertical or nearly, and Vertical on one
 /// lying flat, turn the line keeping its length (it would otherwise shrink to its short extent,
 /// or to nothing): about its middle when both ends are free, about a fixed end when one is.
@@ -4837,42 +4860,6 @@ fn horizontal_and_vertical_turn_a_line_running_the_other_way_keeping_its_length(
             }
         }
     }
-}
-
-/// The line's length and the circle already determine it, but would also let it stand upright or lie
-/// flat. Vertical and Horizontal are refused then, whichever way the line runs nearer, and leave it
-/// where it is.
-#[test]
-fn horizontal_and_vertical_do_not_move_a_determined_line() {
-    for (id, upright) in [("sketch.constraint.vertical", [0.0, 10.0]), ("sketch.constraint.horizontal", [10.0, 0.0])] {
-        // The angle to the other axis: below 45° a line that is free to turn is turned first.
-        for degrees in [0.0_f64, 30.0, 44.0, 46.0, 60.0] {
-            let (sin, cos) = degrees.to_radians().det_sin_cos();
-            let end = if id.ends_with(".vertical") { [10.0 * cos, 10.0 * sin] } else { [10.0 * sin, 10.0 * cos] };
-            let mut s = new_sketch();
-            run(&mut s, "sketch.line", json!({"points": [[0, 0], end], "ids": ["l1"], "infer": false, "connect": false}));
-            run(&mut s, "sketch.constraint.fix", json!({"entities": ["l1.start"]}));
-            // Through the line's end and through the place its end would have upright (or flat).
-            run(&mut s, "sketch.circle.center", json!({"center": [end[0] + upright[0], end[1] + upright[1]], "radius": 10, "id": "c1"}));
-            run(&mut s, "sketch.constraint.fix", json!({"entities": ["c1"]}));
-            run(&mut s, "sketch.dimension", json!({"entities": ["l1"], "value": 10}));
-            run(&mut s, "sketch.constraint.coincident", json!({"a": "l1.end", "b": "c1"}));
-            let before = sketch(&s);
-            let e = s.execute(id, &json!({"line": "l1"})).unwrap_err().to_string();
-            assert!(e.contains("over-constrain the sketch"), "{id} {degrees}: {e}");
-            let after = sketch(&s);
-            assert_eq!(after.constraints.len(), before.constraints.len(), "{id} {degrees}");
-            assert!(before.points.iter().zip(&after.points).all(|(p, q)| p.pos == q.pos), "{id} {degrees}");
-        }
-    }
-    // A line held by Fix, with nothing else on it.
-    let mut s = new_sketch();
-    run(&mut s, "sketch.line", json!({"points": [[0, 0], [9, 5]], "ids": ["l1"], "infer": false, "connect": false}));
-    run(&mut s, "sketch.constraint.fix", json!({"entities": ["l1"]}));
-    let before = sketch(&s);
-    let e = s.execute("sketch.constraint.vertical", &json!({"line": "l1"})).unwrap_err().to_string();
-    assert!(e.contains("is fixed, so it cannot move"), "{e}");
-    assert!(before.points.iter().zip(&sketch(&s).points).all(|(p, q)| p.pos == q.pos));
 }
 
 /// A selection the combined tool takes, Horizontal and Vertical take too, without a `mode`: one

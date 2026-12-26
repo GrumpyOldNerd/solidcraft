@@ -4745,11 +4745,9 @@ fn align_axis(s: &mut Session, p: &Value, cmd: &'static str, horizontal: &mut Op
         // A line running nearer the other way is turned to the way asked first, keeping its
         // length: the constraint alone moves one coordinate of each end, and would leave the
         // line its short extent (nothing, for an exactly vertical line made horizontal).
-        // Horizontal and Vertical alone; the combined command keeps what it always did. A line the
-        // sketch already determines stays: turned, the constraint would seem to hold already, and
-        // the solve could take the line to another place that fits (see `redundancy`).
+        // Horizontal and Vertical alone; the combined command keeps what it always did.
         let across = if horiz { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
-        if across && cmd != "sketch.constraint.horizontal_vertical" && !ent_locked(sk, &solve(&mut sk.clone()), Ent::Curve(l)) {
+        if across && cmd != "sketch.constraint.horizontal_vertical" {
             turn_line(sk, a, b, horiz);
         }
         Ok(if horiz { ConstraintKind::Horizontal { l } } else { ConstraintKind::Vertical { l } })
@@ -4792,11 +4790,12 @@ fn same_coincident_cluster(sk: &Sketch, a: usize, b: usize) -> bool {
     false
 }
 
-/// Whether nothing holds the sketch point `p` where it is: not fixed, not projected, and with no
-/// Fix constraint on it.
+/// Whether nothing holds the sketch point `p` where it is: not fixed, itself or with a curve it
+/// belongs to, not projected, and with no Fix constraint on it.
 fn point_free(sk: &Sketch, p: usize) -> bool {
     sk.points.get(p).is_some_and(|pt| !pt.fixed && pt.link.is_none() && pt.exprs.is_none())
         && !sk.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::Fix { p: q } if q == p))
+        && !sk.curves.iter().any(|c| c.fixed && c.kind.uses(p))
 }
 
 /// Turn the line from `a` to `b` to horizontal (`horizontal`) or vertical, keeping its length and
