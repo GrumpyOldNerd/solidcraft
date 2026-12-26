@@ -82,9 +82,7 @@ impl Form {
             told.gap = told.gap.max(merged.gap);
             told.flipped |= merged.flipped;
         }
-        if let Some(symmetry) = &self.symmetry {
-            unsymmetric(symmetry.rederive(&cage))?;
-        }
+        self.kept_symmetry(&cage)?;
         self.replace_cage(cage, Some(&map))?;
         Ok(told)
     }
@@ -124,19 +122,23 @@ impl Form {
         if let Some(pipe) = &mut definition.pipe {
             pipe.follow_path = false;
         }
-        definition.symmetry = self.symmetry.as_ref().map(|symmetry| unsymmetric(symmetry.rederive(&merged.cage))).transpose()?;
+        definition.symmetry = self.kept_symmetry(&merged.cage)?;
         definition.cage = merged.cage;
         self.adopt_definition(definition, true, true)?;
         Ok(MergeEdgeReply { merged: merged.pairs, gap: merged.gap, flipped: merged.flipped, second: merged.second, copies: 1 })
     }
-}
 
-/// The symmetry of the merged cage, or why the merge is refused with symmetry on.
-fn unsymmetric<T>(derived: std::result::Result<T, solidcraft_feature_forms::SubdivisionError>) -> Result<T> {
-    derived.map_err(|why| {
-        error(format!(
-            "the merged Form would not keep its symmetry ({}); merge rims whose copies on the other side merge the same way, or turn symmetry off first",
-            why.0
-        ))
-    })
+    /// This Form's symmetry in the merged cage, its faces and creases included, or why the merge is
+    /// refused with symmetry on.
+    fn kept_symmetry(&self, merged: &Cage) -> Result<Option<solidcraft_feature_forms::symmetry::Symmetry>> {
+        let Some(symmetry) = &self.symmetry else { return Ok(None) };
+        let kept = symmetry.rederive(merged).and_then(|found| found.validate_reflection(merged).map(|()| found));
+        kept.map(Some).map_err(|why| {
+            error(format!(
+                "the merged Form would not keep its symmetry ({}); merge rims whose copies on the other side merge the same way, or turn symmetry off \
+                 first",
+                why.0
+            ))
+        })
+    }
 }

@@ -478,6 +478,25 @@ mod tests {
         );
         assert_eq!(form(&s).definition(), source);
         assert!(!form(&s).consumes(b));
+        // So would one whose points are mirrored and whose faces are not: the two faces beside the
+        // plane, cut from (10, 7) to (-10, 17) instead of along it.
+        let mut cut = s.scratch();
+        let mut other = definition(&cut, b).clone();
+        other.placement = form(&cut).placement;
+        other.cage.points = [[-10.0, 7.0], [0.0, 7.0], [10.0, 7.0], [10.0, 17.0], [0.0, 17.0], [-10.0, 17.0]]
+            .map(|[x, y]| solidcraft_kernel::api::Vec3::new(x, y, 0.0))
+            .to_vec();
+        other.cage.faces = vec![vec![2, 3, 4, 5], vec![5, 0, 1, 2]];
+        let part = crate::forms_prototype::Part { name: "Cut".into(), definition: std::sync::Arc::new(other), levels: None };
+        cut.forms_prototype.as_mut().unwrap().parts.insert(7, part);
+        let request = json!({"first":first,"other":{"kind":"draft","part":7}});
+        let refusal = message(cut.execute("form.prototype.merge_edge", &request));
+        assert!(refusal.starts_with("the merged Form would not keep its symmetry (cage topology must be mirrored); "), "{refusal}");
+        assert_eq!(form(&cut).definition(), source);
+        // With symmetry off they merge.
+        cut.execute("form.prototype.symmetry", &json!({"axis":null})).unwrap();
+        cut.execute("form.prototype.merge_edge", &request).unwrap();
+        assert_eq!(places(&form(&cut).cage), merged_rows(6_000));
         // One that lies across the plane like this Form keeps the symmetry.
         let (mut s, _, b) = two_planes(0.0, false);
         s.execute("form.prototype.symmetry", &json!({"axis":0})).unwrap();
