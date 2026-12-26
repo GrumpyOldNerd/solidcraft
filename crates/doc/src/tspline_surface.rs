@@ -2506,6 +2506,23 @@ impl crate::walk::Walk for Definition {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_lost_reference_message_reads_back_with_what_is_gone_and_its_tip() {
+        for reference in ["side t0's edge F1:+y|F1:+z", "F1:+y|F1:+z"] {
+            for lost in [None, Some("edge made by \"Cut2\"")] {
+                let error = match lost {
+                    Some(lost) => DocError::reselect_described(reference, lost),
+                    None => DocError::reselect(reference),
+                };
+                let message = error.in_feature("Sheet").to_string();
+                assert_eq!(message.contains(". Tip: "), LostTip::of(reference).is_some(), "{message}");
+                assert_eq!(crate::reselect_parts(&message), Some(("Sheet", reference)), "{message}");
+                assert_eq!(crate::reselect_lost(&message), lost, "{message}");
+                assert_eq!(crate::reselect_parts(&format!("{message} later")), None);
+            }
+        }
+    }
+
     fn flat(spans: [usize; 2]) -> Definition {
         Definition::flat(Placement::default(), [100.0, 60.0], spans, 3).unwrap()
     }
