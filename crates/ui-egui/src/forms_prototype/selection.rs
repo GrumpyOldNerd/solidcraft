@@ -311,7 +311,7 @@ fn selectable(app: &SolveApp) -> BTreeSet<Element> {
     }
     out
 }
-/// The steps of the panel's selection row; Loop is also an edge's double-click.
+/// The steps of the panel's selection buttons; Loop is also an edge's double-click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Loop,
