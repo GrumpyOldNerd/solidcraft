@@ -124,12 +124,14 @@ pub mod mjcf;
 mod mutate;
 mod native_cad;
 pub use native_cad::CadmpegOptions;
+pub use native_cad::CouplingForm;
 pub use native_cad::DecalPlan;
 pub use native_cad::Hidden;
 pub use native_cad::NATIVE_CAD_EXTS;
 pub use native_cad::NativeDesign;
 pub use native_cad::OpticsPlan;
 pub use native_cad::RecordsRead;
+pub use native_cad::Simulation;
 pub use native_cad::SurfaceMap;
 pub use native_cad::SurfacePlan;
 pub use native_cad::USD_EXTS;
@@ -244,6 +246,7 @@ pub use excellon::Drills;
 pub use excellon::read_excellon;
 pub use gerber::GerberLayer;
 pub use gerber::GerberOutline;
+pub use gerber::read_gerber_drills;
 pub use gerber::read_gerber_layer;
 pub use gerber::read_gerber_outline;
 pub use gerber_set::BOARD_EXTENSIONS;
@@ -254,6 +257,7 @@ pub use gerber_set::SetFile;
 pub use gerber_set::SetRole;
 pub use gerber_set::classify_set;
 pub use gerber_set::is_zip_path;
+pub use gerber_set::read_drill_file;
 pub use gerber_set::read_gerber_set;
 pub use gerber_set::zip_entries;
 pub use legacy_dir::APP_ID;
@@ -4609,6 +4613,66 @@ mod tests {
         assert!(export_named_step(&st, &[], &names, false, "t", &Metadata::default(), Ap242Edition::default()).is_err());
     }
 
+    /// An IGES string holds ASCII only (#39408): the export says which body names it changed, and
+    /// bodies whose names differ keep names that differ, a plain name before a changed one.
+    #[test]
+    fn iges_names_the_bodies_it_renames_and_keeps_different_names_different() {
+        let (_, m) = model();
+        let written = |names: &[&str]| {
+            let mut st = (*m.state()).clone();
+            let body = st.bodies[0].clone();
+            st.bodies = names
+                .iter()
+                .map(|name| {
+                    let mut b = body.clone();
+                    b.name = (*name).to_string();
+                    b
+                })
+                .collect();
+            let (bytes, notes) =
+                export_with_parts_noted(&st, &[], &[], Format::IGES, "t", &Metadata::default(), MeshQuality::Standard, None).unwrap();
+            assert!(bytes.is_ascii(), "{names:?}");
+            // Each name property (406 form 15) in the file, its string as written.
+            let data: String = String::from_utf8(bytes).unwrap().lines().filter(|l| l.as_bytes()[72] == b'P').map(|l| l[..64].trim_end()).collect();
+            let in_file: Vec<String> =
+                data.split(';').filter_map(|e| e.strip_prefix("406,1,")).map(|n| n.split_once('H').unwrap().1.to_string()).collect();
+            (in_file, notes)
+        };
+
+        let (names, notes) = written(&["Gehäuse", "底板", "盖板"]);
+        assert_eq!(names, ["Geh_use", "__", "__ (2)"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        for part in ["3 body names", "`Gehäuse` as `Geh_use`", "`底板` as `__`", "`盖板` as `__ (2)`"] {
+            assert!(notes[0].contains(part), "{part}: {notes:?}");
+        }
+
+        // A body that has the plain name keeps it, wherever it stands, and so does one that has
+        // the numbered name.
+        let (names, notes) = written(&["底板", "__ (2)", "__", "Lid"]);
+        assert_eq!(names, ["__ (3)", "__ (2)", "__", "Lid"]);
+        assert!(matches!(notes.as_slice(), [note] if note.contains("1 body name ") && note.contains("`底板` as `__ (3)`")), "{notes:?}");
+
+        // Bodies that share a name still share it, and plain names are written without a note.
+        assert_eq!(written(&["底板", "盖板", "底板"]).0, ["__", "__ (2)", "__"]);
+        assert_eq!(written(&["Plate", "Plate", "Lid"]), (["Plate", "Plate", "Lid"].map(String::from).to_vec(), Vec::new()));
+
+        // The engine lists a body as left out of the file by the `: skipped: ` in its note, so a
+        // renamed body whose own name holds those words must not read as one, in any note.
+        let (names, notes) = written(&["ä: skipped: a", "ö: skipped: skipped: b", "ü", "é", "底: skipped: c"]);
+        assert_eq!(names[0], "_: skipped: a");
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes.iter().all(|n| !n.contains(": skipped: ")), "{notes:?}");
+
+        // The first note stays short, and every renamed body is named once.
+        let many = ["一", "二", "三", "四", "五"];
+        let (names, notes) = written(&many);
+        assert_eq!(names, ["_", "_ (2)", "_ (3)", "_ (4)", "_ (5)"]);
+        assert!(notes[0].contains("5 body names") && notes[0].contains("and 2 more"), "{notes:?}");
+        for name in many {
+            assert_eq!(notes.iter().filter(|n| n.contains(&format!("`{name}`"))).count(), 1, "{name}: {notes:?}");
+        }
+    }
+
     /// A refusal of an all-mesh STEP or IGES export names the first three meshes and counts the
     /// rest (#25828): a few hundred mesh bodies made a message of thousands of characters.
     #[test]
@@ -4710,6 +4774,7 @@ mod tests {
                 faced: true,
                 stays_surface: true,
                 whole_curves: true,
+                omit_construction: false,
             },
             Some("Ball"),
         )
@@ -5673,7 +5738,7 @@ mod tests {
 
         let (obj_bytes, notes) = export_with_parts_noted(&st, &[], &[], Format::OBJ, "t", &Metadata::default(), MeshQuality::Standard, None).unwrap();
         assert_no_defect_notes(&notes, "standard-obj");
-        let (raw_objs, raw_notes) = read_obj(&obj_bytes, "t").unwrap();
+        let (raw_objs, raw_notes) = read_obj(&obj_bytes, "t", &mut |_| Err(String::new())).unwrap();
         assert!(raw_notes.is_empty(), "{raw_notes:?}");
         assert_eq!(raw_objs.len(), 1);
         assert_mesh_closed(&raw_objs[0].positions, &raw_objs[0].triangles, false, "standard-obj-raw");
@@ -5853,7 +5918,7 @@ mod tests {
         });
         assert_eq!(obj_meshes, 1);
         assert_no_defect_notes(&obj_notes, "pat-6-obj");
-        let (objs, _) = read_obj(&obj_bytes, "t").unwrap();
+        let (objs, _) = read_obj(&obj_bytes, "t", &mut |_| Err(String::new())).unwrap();
         assert_eq!(objs.len(), 6);
         for o in &objs {
             assert_eq!(o.triangles.len(), solo_tris);
@@ -6307,43 +6372,63 @@ pub const BRACKET_FCSTD: &[u8] = include_bytes!("native_cad/fixtures/bracket.FCS
 /// Path for file-based readers of `crates/io/src/native_cad/fixtures/bracket.FCStd`.
 pub const BRACKET_FCSTD_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/native_cad/fixtures/bracket.FCStd");
 
-/// The bracket's file with two drawing views of its Body added to Document.xml, one placed by a
+/// The bracket's file with two drawing views of its Body ([`with_drawing_views`]).
+#[cfg(any(test, feature = "test-support"))]
+pub fn bracket_with_drawing_views() -> Vec<u8> {
+    with_drawing_views(BRACKET_FCSTD, "Bracket")
+}
+
+/// The FreeCAD file `bytes` with two drawing views of its object `of` added, one placed by a
 /// projection group's item.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used)]
-pub fn bracket_with_drawing_views() -> Vec<u8> {
+pub fn with_drawing_views(bytes: &[u8], of: &str) -> Vec<u8> {
+    let views = [("TechDraw::DrawViewPart", "View"), ("TechDraw::DrawProjGroupItem", "Item")];
+    let declared: String = views.iter().zip(9001..).map(|((t, n), id)| format!(r#"<Object type="{t}" name="{n}" id="{id}" />"#)).collect();
+    let data: String = views
+        .iter()
+        .map(|(_, n)| {
+            format!(
+                r#"<Object name="{n}"><Properties Count="1" TransientCount="0"><Property name="Source" type="App::PropertyLinkList"><LinkList count="1"><Link value="{of}"/></LinkList></Property></Properties></Object>"#
+            )
+        })
+        .collect();
+    let depends: String = views.iter().map(|(_, n)| format!(r#"<ObjectDeps Name="{n}" Count="1"><Dep Name="{of}"/></ObjectDeps>"#)).collect();
+    with_document_xml(bytes, |xml| {
+        // Each list says how many objects it holds.
+        let counted = |xml: String, list: &str| {
+            let at = xml.find(list).unwrap() + list.len();
+            let end = at + xml[at..].find('"').unwrap();
+            let count = xml[at..end].parse::<usize>().unwrap() + views.len();
+            format!("{}{count}{}", &xml[..at], &xml[end..])
+        };
+        counted(counted(xml, r#"<Objects Count=""#), r#"<ObjectData Count=""#)
+            // The dependencies are listed in the objects' order, before the first of them.
+            .replacen("<Object type=", &format!("{depends}<Object type="), 1)
+            .replace("</Objects>", &format!("{declared}</Objects>"))
+            .replace("</ObjectData>", &format!("{data}</ObjectData>"))
+    })
+}
+
+/// The FreeCAD file `bytes` with its Document.xml changed by `edit`.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used)]
+pub fn with_document_xml(bytes: &[u8], edit: impl FnOnce(String) -> String) -> Vec<u8> {
     use std::io::{Cursor, Read, Write};
 
-    let mut source = zip::ZipArchive::new(Cursor::new(BRACKET_FCSTD)).unwrap();
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut document = String::new();
+    source.by_name("Document.xml").unwrap().read_to_string(&mut document).unwrap();
+    let document = edit(document);
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..source.len() {
-        let mut entry = source.by_index(i).unwrap();
+        let entry = source.by_index(i).unwrap();
         if entry.name().unwrap() != "Document.xml" {
             out.raw_copy_file(entry).unwrap();
             continue;
         }
-        let mut xml = String::new();
-        entry.read_to_string(&mut xml).unwrap();
-        let views = [("TechDraw::DrawViewPart", "View"), ("TechDraw::DrawProjGroupItem", "Item")];
-        let declared: String = views.iter().zip(3573..).map(|((t, n), id)| format!(r#"<Object type="{t}" name="{n}" id="{id}" />"#)).collect();
-        let data: String = views
-            .iter()
-            .map(|(_, n)| {
-                format!(
-                    r#"<Object name="{n}"><Properties Count="1" TransientCount="0"><Property name="Source" type="App::PropertyLinkList"><LinkList count="1"><Link value="Bracket"/></LinkList></Property></Properties></Object>"#
-                )
-            })
-            .collect();
-        let depends: String = views.iter().map(|(_, n)| format!(r#"<ObjectDeps Name="{n}" Count="1"><Dep Name="Bracket"/></ObjectDeps>"#)).collect();
-        let xml = xml
-            .replace(r#"<Objects Count="14" Dependencies="1">"#, r#"<Objects Count="16" Dependencies="1">"#)
-            // The dependencies are listed in the objects' order, before the first of them.
-            .replacen("<Object type=", &format!("{depends}<Object type="), 1)
-            .replace("</Objects>", &format!("{declared}</Objects>"))
-            .replace(r#"<ObjectData Count="14">"#, r#"<ObjectData Count="16">"#)
-            .replace("</ObjectData>", &format!("{data}</ObjectData>"));
         out.start_file("Document.xml", zip::write::SimpleFileOptions::default()).unwrap();
-        out.write_all(xml.as_bytes()).unwrap();
+        out.write_all(document.as_bytes()).unwrap();
     }
     out.finish().unwrap().into_inner()
 }
