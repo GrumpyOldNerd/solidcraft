@@ -482,7 +482,7 @@ mod tests {
         // plane, cut from (10, 7) to (-10, 17) instead of along it.
         let mut cut = s.scratch();
         let mut other = definition(&cut, b).clone();
-        other.placement = form(&cut).placement;
+        other.placement = form(&cut).placement.clone();
         other.cage.points = [[-10.0, 7.0], [0.0, 7.0], [10.0, 7.0], [10.0, 17.0], [0.0, 17.0], [-10.0, 17.0]]
             .map(|[x, y]| solidcraft_kernel::api::Vec3::new(x, y, 0.0))
             .to_vec();
