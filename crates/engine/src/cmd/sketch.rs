@@ -4745,9 +4745,11 @@ fn align_axis(s: &mut Session, p: &Value, cmd: &'static str, horizontal: &mut Op
         // A line running nearer the other way is turned to the way asked first, keeping its
         // length: the constraint alone moves one coordinate of each end, and would leave the
         // line its short extent (nothing, for an exactly vertical line made horizontal).
-        // Horizontal and Vertical alone; the combined command keeps what it always did.
+        // Horizontal and Vertical alone; the combined command keeps what it always did. A line the
+        // sketch already determines stays: turned, the constraint would seem to hold already, and
+        // the solve could take the line to another place that fits (see `redundancy`).
         let across = if horiz { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
-        if across && cmd != "sketch.constraint.horizontal_vertical" {
+        if across && cmd != "sketch.constraint.horizontal_vertical" && !ent_locked(sk, &solve(&mut sk.clone()), Ent::Curve(l)) {
             turn_line(sk, a, b, horiz);
         }
         Ok(if horiz { ConstraintKind::Horizontal { l } } else { ConstraintKind::Vertical { l } })
