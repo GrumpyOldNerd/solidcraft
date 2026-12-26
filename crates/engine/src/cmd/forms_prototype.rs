@@ -5026,6 +5026,47 @@ mod tests {
             f.symmetry.as_ref().unwrap().validate_reflection(&f.cage).unwrap();
         }
     }
+    /// A wavy sheet of 4 x 2 faces, 54 x 35 mm, thickened by -1 mm (#40710). At point 4 its rim
+    /// bends by 22°, and that point is a corner of both skins: a crease ends there and the rim is
+    /// sharp, by Sharp rims or by its own creases, or the point is sharp itself. Left smooth, the
+    /// wall's edge there bowed along itself until the walls beside it folded and Finish refused
+    /// them. That edge is now as sharp as the corner, and the body closes.
+    #[test]
+    fn a_thickened_sheet_with_a_crease_to_its_rim_finishes() {
+        let positions = [
+            [-27.3454, -18.0461, 0.6843],
+            [-12.9397, -17.3319, 4.4173],
+            [-13.0516, -0.1371, -4.9088],
+            [-26.9521, -0.2922, -0.7605],
+            [-0.1731, -17.3149, -2.2211],
+            [0.3246, 0.4046, 2.4683],
+            [13.5414, -18.2668, -3.6445],
+            [13.6234, 0.2969, 4.0501],
+            [26.5529, -17.0196, 3.4891],
+            [27.2308, 0.4121, -3.8774],
+            [-13.0243, 18.1248, 4.4173],
+            [-26.4899, 17.4612, 0.6843],
+            [-0.486, 18.087, -2.2211],
+            [13.4973, 17.3993, -3.6445],
+            [26.9207, 17.2215, 3.4891],
+        ];
+        for (mut crease, sharp) in [
+            (json!({"edges": [[4, 5]]}), true),
+            (json!({"edges": [[4, 5], [1, 4], [4, 6]]}), false),
+            (json!({"vertices": [4]}), true),
+            (json!({"vertices": [4]}), false),
+        ] {
+            let mut s = Session::default();
+            s.execute("form.prototype.create", &json!({"primitive":"face","dimensions":[53.63,35.26,1],"segments":[4,2,1],"levels":1})).unwrap();
+            s.execute("form.prototype.set_vertices", &json!({"vertices":(0..15).collect::<Vec<_>>(),"positions":positions})).unwrap();
+            crease["tool"] = json!("crease");
+            crease["distance"] = json!(10);
+            s.execute("form.prototype.topology", &crease).unwrap();
+            s.execute("form.prototype.topology", &json!({"tool":"thicken","distance":-1,"sharp":sharp})).unwrap();
+            s.execute("form.prototype.commit", &json!({"tolerance":0.05})).unwrap();
+            assert_eq!(s.execute("inspect.measure", &json!({})).unwrap()["bodies"][0]["closed"], true, "{crease}");
+        }
+    }
     #[test]
     fn computed_form_actions_adopt_the_edit_and_cannot_overwrite_a_newer_form() {
         let mut s = Session::default();

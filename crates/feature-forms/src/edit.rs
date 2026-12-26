@@ -540,9 +540,26 @@ impl Cage {
                 rims.insert(key(a + n, b + n));
             }
         }
+        let mut meeting: BTreeMap<usize, Vec<f64>> = rims.iter().flat_map(|&(a, b)| [a, b]).filter(|&v| v < n).map(|v| (v, Vec::new())).collect();
         if sharp {
             out.edge_creases.retain(|c| !rims.contains(&key(c.edge[0], c.edge[1])));
             out.edge_creases.extend(rims.into_iter().map(|(a, b)| super::EdgeCrease { edge: [a, b], sharpness: 10.0 }));
+        }
+        // Where three creases meet at a rim point, it is a corner of both skins, and the wall's
+        // edge to its copy is as sharp as the third of them; a sharp point is a corner by itself,
+        // so it counts as three. Left smooth, that edge is drawn towards the walls beside it;
+        // where the rim bends at the point that is along the edge itself, and the wall folds.
+        let edges = out.edge_creases.iter().flat_map(|c| c.edge.map(|v| (v, c.sharpness)));
+        for (v, sharpness) in edges.chain(self.vertex_creases.iter().flat_map(|c| [(c.vertex, c.sharpness); 3])) {
+            if let Some(creases) = meeting.get_mut(&v) {
+                creases.push(sharpness);
+            }
+        }
+        for (v, mut creases) in meeting {
+            creases.sort_by(|a, b| b.total_cmp(a));
+            if let Some(&sharpness) = creases.get(2) {
+                out.edge_creases.push(super::EdgeCrease { edge: [v, v + n], sharpness });
+            }
         }
         out.finish_edit()
     }
@@ -1842,6 +1859,49 @@ mod tests {
         }
     }
     #[test]
+    fn a_crease_that_reaches_the_rim_goes_through_the_thickened_wall() {
+        // A roof of two faces, 10 mm each way, its ridge 5 mm up and sharp from rim to rim: the
+        // rim bends at both ends of the ridge. With sharp rims the wall's edge from each end to
+        // its copy is as sharp as the ridge, so it is the straight line between the two: of the
+        // wall subdivided twice, 2² + 1 limit points lie on it. Left smooth it bowed towards the
+        // walls beside it, here along itself, and no point between its ends lay on the line.
+        let points = [0.0, 10.0].into_iter().flat_map(|y| [(0.0, 0.0), (10.0, 5.0), (20.0, 0.0)].map(|(x, z)| Vec3::new(x, y, z))).collect();
+        let roof = Cage { points, faces: vec![vec![0, 1, 4, 3], vec![1, 2, 5, 4]], ..Default::default() };
+        for (sharpness, distance) in [(10.0, 1.0), (10.0, -1.0), (4.0, 1.0)] {
+            let thick = roof.with_creases(&[[1, 4]], &[], sharpness).unwrap().thicken(distance, true).unwrap();
+            for end in [1, 4] {
+                let wall = thick.edge_creases.iter().find(|c| key(c.edge[0], c.edge[1]) == (end, end + 6));
+                assert_eq!(wall.map(|c| c.sharpness), Some(sharpness), "{sharpness} {distance}: end {end}");
+            }
+            assert_eq!(thick.edge_creases.len(), 4 + 12, "the ridge, its copy, the two wall edges and both rims of six edges");
+            if sharpness < 10.0 {
+                continue;
+            }
+            let (from, to) = (thick.points[1], thick.points[7]);
+            let along = to - from;
+            let on_edge = |p: Vec3| {
+                let t = (p - from).dot(along) / along.dot(along);
+                (-1e-9..=1.0 + 1e-9).contains(&t) && p.dist(from + along * t) < 1e-9
+            };
+            let limit = thick.refined(2).unwrap().limit_vertices().unwrap();
+            assert_eq!(limit.into_iter().filter(|&p| on_edge(p)).count(), 5, "{distance}");
+        }
+        // Soft rims leave the wall as it was, unless the sheet's own rim is creased beside the end.
+        let soft = roof.with_creases(&[[1, 4]], &[], 10.0).unwrap();
+        assert_eq!(soft.thicken(1.0, false).unwrap().edge_creases.len(), 2);
+        let wall = |cage: &Cage, distance, sharp| {
+            let thick = cage.thicken(distance, sharp).unwrap();
+            thick.edge_creases.iter().filter(|c| c.edge[1] == c.edge[0] + 6).map(|c| (c.edge[0], c.sharpness)).collect::<Vec<_>>()
+        };
+        let rim = soft.with_creases(&[[0, 1], [1, 2]], &[], 3.0).unwrap();
+        assert_eq!(wall(&rim, 1.0, false), [(1, 3.0)]);
+        // A sharp point is a corner without the ridge, on a soft rim too; one crease of the rim is not.
+        let point = roof.with_creases(&[], &[1], 5.0).unwrap();
+        assert_eq!(wall(&point, -1.0, true), [(1, 5.0)]);
+        assert_eq!(wall(&point, -1.0, false), [(1, 5.0)]);
+        assert_eq!(wall(&roof.with_creases(&[[0, 1]], &[], 3.0).unwrap(), 1.0, true), []);
+    }
+    #[test]
     fn a_fold_past_120_degrees_keeps_its_crease_twice_the_wall_off() {
         // The sheet folded at a sharp crease along Y so that its normals part by 150°: flat at
         // z = 0 (normal +Z) for x <= 0, then leaning 60° back over it (normal (-1/2, 0, -√3/2)).
@@ -1936,7 +1996,7 @@ mod tests {
         let crease = cage.edges().unwrap()[0];
         let cage = cage.with_creases(&[crease], &[0], 1.5).unwrap();
         let thick = cage.thicken(-2.0, false).unwrap();
-        assert_eq!(thick.edge_creases.len(), 2);
+        assert_eq!(thick.edge_creases.len(), 3, "the crease, its copy and the wall's edge at the sharp point");
         assert_eq!(thick.vertex_creases.len(), 2);
         assert!(thick.edge_creases.iter().all(|c| c.sharpness == 1.5));
         assert_eq!(thick.limit_vertices().unwrap().iter().map(|p| p.z).fold(f64::INFINITY, f64::min), -2.0);

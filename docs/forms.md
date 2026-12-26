@@ -278,8 +278,11 @@ from both sides, so a flat side stays flat. The wall is not exact:
 
 With **Sharp rims** off, existing rim creases keep their sharpness on both
 skins and the wall is thinner at the rim; on, every rim edge is fully sharp on
-both skins and the wall holds there too. Use **Reverse** to move the copy to
-the other side.
+both skins and the wall holds there too. Where a crease of the sheet meets a
+rim creased on both sides of it, the wall's edge to the copy is as sharp as
+the softest of the three, and at a sharp rim point as sharp as that point, so
+the wall folds where the sheet does. Use **Reverse** to move the copy to the
+other side.
 
 To offset the fitted CAD surface by a specified distance, finish the open Form
 and apply **Surface Thicken** to the fitted sheet. A negative thickness reverses the offset. The
