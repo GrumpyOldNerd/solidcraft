@@ -173,7 +173,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("vertices?: distinct indices, all points when empty; weights?: one 0..1 per vertex, scales strength; mode?: smooth|even_out (even_out takes only the part of each step along the cage); strength?: above 0, at most 1 (0.5); iterations?: 1..100 (1); points?: control|surface. Rim and crease points slide along the rim or crease as it is; their corners and sharp points stay. One undoable edit; refused when nothing moves."),
     CommandSpec::new("form.prototype.slide_edge", "Slide Form Edge", crate::checked!("form.prototype.slide_edge", slide_edge)).icon("edit")
         .noundo().doc_only().contract(&SLIDE_EDGE).output(output_schema_for::<params::Reply>)
-        .params("edges: [[a,b]], one path or one closed loop of cage edges of a Form without local refinement; fraction?: share of each point's way to the next point, above -1 and below 1, or distance?: mm each point moves in a straight line, at most 0.999999 of the shortest edge the points slide along (exactly one of the two, not 0); path?: curved|straight (curved: along the curve through the point, the next point and the point on the other side; straight where that way turns by more than 75 degrees, at a sharp point and along a selected crease); points?: surface|control. Positive slides toward the face that has edges[0] in the direction it is given, negative toward the other face. Each point slides along the one cage edge on that side; the faces, point numbers and creases stay. Frozen points and the rim of a Form Surface stay, also when every other point moves, and mirror partners follow. One undoable edit; refused when a point has no single edge on that side, when a point and its mirror partner would not slide to mirror images (a path across the mirror plane that is not its own mirror image), or when nothing moves."),
+        .params("edges: [[a,b]], one path or one closed loop of cage edges of a Form without local refinement; fraction?: share of each point's way to the next point, above -1 and below 1, or distance?: mm each point moves in a straight line, at most 0.999999 of the shortest edge the points slide along (exactly one of the two, not 0); path?: curved|straight (curved: along the curve through the point, the next point and the point on the other side; straight where that way turns by more than 75 degrees, at a sharp point and along a selected crease); points?: surface|control. Positive slides toward the face that has edges[0] in the direction it is given, negative toward the other face. Each point slides along the one cage edge on that side; the faces, point numbers and creases stay. Frozen points and the rim of a Form Surface stay, also when every other point moves, and mirror partners follow. One undoable edit; refused when a point has no single edge on that side, when a point and its mirror partner would not slide to mirror images (a path across the mirror plane that is not its own mirror image), or when nothing moves. A point on the mirror plane or axis that the slide would take off it stays."),
     CommandSpec::new("form.prototype.interpolate", "Interpolate Form", crate::checked!("form.prototype.interpolate", interpolate)).icon("edit")
         .noundo().doc_only().contract(&INTERPOLATE).output(output_schema_for::<params::Reply>)
         .params("vertices?: distinct indices, all points when empty. Moves these control points, and their symmetry partners, until the surface passes through where they are now, within 1e-6 mm; the other control points stay. Frozen points stay and are not solved for; a trim wall's rim is left out. The reply's interpolate gives points (solved for), held (frozen), moved, largest_move, before and deviation (mm). Any number of points on an unrefined Form, at most 256 on a refined one. Refused with Match, on a Form Surface (its guide points are on the surface), in Edit Face (its points are the control net of a CAD face), when the surface passes through the points already and when no points bring it through. One undoable edit."),
@@ -828,7 +828,7 @@ fn smooth(s: &mut Session, p: &Value) -> Result<Value> {
     // The Form's own points come first in both.
     let points = if surface { form.surface.vertices.clone() } else { form.control_positions() };
     let weights = args.weights.unwrap_or_else(|| vec![1.0; args.vertices.len()]);
-    // Checked here, before the mirror sides share the larger weight.
+    // Checked here, before the copies under the symmetry share the larger weight.
     if weights.len() != args.vertices.len() || weights.iter().any(|weight| !(0.0..=1.0).contains(weight)) {
         return Err(EngineError::Other("give one weight from 0 to 1 per point".into()));
     }
@@ -836,12 +836,14 @@ fn smooth(s: &mut Session, p: &Value) -> Result<Value> {
     // Every point at full weight when none is given, else each given point at its own.
     let mut moving: std::collections::BTreeMap<usize, f64> =
         if args.vertices.is_empty() { asked.into_iter().map(|id| (id, 1.0)).collect() } else { args.vertices.iter().copied().zip(weights).collect() };
-    // The mirror image of a point moves as the point does, so that every step is mirrored.
+    // The mirror image or every turned copy of a point moves as the point does, so that every step
+    // keeps the symmetry.
     if let Some(symmetry) = &form.symmetry {
         for (id, weight) in moving.clone() {
-            let partner = symmetry.partners.get(id).copied().unwrap_or(id);
-            let shared = moving.get(&partner).map_or(weight, |other: &f64| other.max(weight));
-            moving.extend([(id, shared), (partner, shared)]);
+            for copy in symmetry.orbit(id).map_err(|e| EngineError::Other(e.to_string()))? {
+                let shared = moving.entry(copy).or_insert(weight);
+                *shared = shared.max(weight);
+            }
         }
     }
     // Frozen points stay like the rim of a Form Surface, also between iterations. Left in, a smooth
@@ -870,6 +872,9 @@ const SLIDE_NOTHING: &str = "nothing moves: the points are held on the mirror pl
 /// symmetry takes partners up to 2e-6 mm off their images, and a move takes that over from both
 /// ends of its edge; a pair that slides differently is far above this.
 const SLIDE_MIRRORED: f64 = 1e-5;
+/// The share of its move by which a point on the mirror plane or axis may leave it. The scatter a
+/// symmetry takes is far below this.
+const SLIDE_OFF: f64 = 1e-3;
 /// The share of the shortest edge a distance may reach: the kernel's margin, a millionth short of
 /// the edge, as its slide compares it.
 const SLIDE_REACH: f64 = 1.0 - 1e-6;
@@ -884,9 +889,15 @@ fn at_most_mm(longest: f64) -> String {
 }
 /// Refuse a slide that asks a point and one of its copies under the Form's symmetry for moves that
 /// are not copies of each other: the edit would put both at the mean of their places, and neither
-/// would slide as asked. `from` has where every point starts; the moves are compared in the Form's
-/// own frame, where its symmetry is.
-fn slide_mirrored(form: &crate::forms_prototype::Form, from: &[solidcraft_kernel::api::Vec3], ids: &[usize], positions: &[[f64; 3]]) -> Result<()> {
+/// would slide as asked. A point on the mirror plane or axis that would leave it is put back to
+/// where it starts: the edit would hold it there and keep only the rest of its move. `from` has
+/// where every point starts; the moves are compared in the Form's own frame, where its symmetry is.
+fn slide_mirrored(
+    form: &crate::forms_prototype::Form,
+    from: &[solidcraft_kernel::api::Vec3],
+    ids: &[usize],
+    positions: &mut [[f64; 3]],
+) -> Result<()> {
     use cad_geom::vec_geom::Vec3Geom;
     use solidcraft_kernel::api::Vec3;
     let Some(symmetry) = &form.symmetry else { return Ok(()) };
@@ -895,7 +906,14 @@ fn slide_mirrored(form: &crate::forms_prototype::Form, from: &[solidcraft_kernel
     let mut moves = std::collections::BTreeMap::new();
     for (&id, p) in ids.iter().zip(positions) {
         let start = from.get(id).copied().ok_or_else(|| EngineError::Other(format!("point {id} is not a point of this Form")))?;
-        moves.insert(id, form.local_vector(Vec3::new(p[0], p[1], p[2]) - start));
+        let mut moved = form.local_vector(Vec3::new(p[0], p[1], p[2]) - start);
+        if symmetry.image(id).map_err(broken)? == id && map.along(moved).is_none_or(|along| along.dist(moved) > SLIDE_OFF * moved.len()) {
+            (*p, moved) = ([start.x, start.y, start.z], Vec3::ZERO);
+        }
+        moves.insert(id, moved);
+    }
+    if moves.values().all(|&moved| moved == Vec3::ZERO) {
+        return Err(EngineError::Other(SLIDE_NOTHING.into()));
     }
     for (&id, &moved) in &moves {
         for (k, copy) in symmetry.orbit(id).map_err(broken)?.into_iter().enumerate().skip(1) {
@@ -948,8 +966,8 @@ fn slide_edge(s: &mut Session, p: &Value) -> Result<Value> {
     // Frozen points stay. Left in, a slide that moves every point by one map would place the whole
     // Form, frozen points included. A selection of frozen points only is refused here, before a
     // solved edit adds its count to the refusal.
-    let (ids, positions) = form.without_frozen(&ids, &positions)?;
-    slide_mirrored(form, &points, &ids, &positions)?;
+    let (ids, mut positions) = form.without_frozen(&ids, &positions)?;
+    slide_mirrored(form, &points, &ids, positions.to_mut())?;
     let before = form.revision;
     // Surface points are solved for, and that edit limits how many points it takes.
     edit_with_derived_fit(form, tolerance, |form| if surface { form.set_surface(&ids, &positions, true) } else { form.set(&ids, &positions, true) })
@@ -10864,6 +10882,36 @@ mod tests {
         assert_eq!([left, centre, right].map(|id| smooth_at(&s, id)), [[-10.0, 0.0, 3.375], [0.0, 0.0, 1.125], [10.0, 0.0, 3.375]]);
         s.execute("form.prototype.smooth", &json!({"vertices":[left,centre],"points":"control","strength":1,"iterations":2})).unwrap();
         assert_eq!([left, centre, right].map(|id| smooth_at(&s, id)), [[-10.0, 0.0, 0.7265625], [0.0, 0.0, 0.375], [10.0, 0.0, 0.7265625]]);
+    }
+    #[test]
+    fn smooth_moves_every_sector_of_a_circular_form_alike() {
+        let mut s = smooth_sheet();
+        s.execute("form.prototype.make_circular", &json!({"axis":2,"sectors":4})).unwrap();
+        let sides = [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]].map(|[x, y]| smooth_id(&s, x, y));
+        let [centre, corner, opposite] = [[0.0, 0.0], [10.0, 10.0], [-10.0, -10.0]].map(|[x, y]| smooth_id(&s, x, y));
+        s.execute("form.prototype.set_vertices", &json!({"vertices":[sides[0]],"positions":[[10,0,6]]})).unwrap();
+        assert_eq!(sides.map(|id| smooth_at(&s, id)[2]), [6.0; 4]);
+        // One side and the centre, two steps. First the sides come down to 0 and the centre rises to
+        // 6; then the sides rise to 6 / 4 and the centre comes down. Were a side left behind in the
+        // first step, the centre would end above 0.
+        let smooth = |s: &mut Session, params: Value| s.execute("form.prototype.smooth", &params).unwrap();
+        smooth(&mut s, json!({"vertices":[sides[0],centre],"strength":1,"iterations":2}));
+        assert_eq!(sides.map(|id| smooth_at(&s, id)[2]), [1.5; 4]);
+        assert_eq!(smooth_at(&s, centre), [0.0, 0.0, 0.0]);
+        s.execute("form.prototype.undo", &json!({})).unwrap();
+        // Two copies given with different weights: every copy takes the larger.
+        for weights in [[0.5, 1.0], [1.0, 0.5]] {
+            smooth(&mut s, json!({"vertices":[sides[0],sides[2]],"weights":weights,"strength":1}));
+            assert_eq!(sides.map(|id| smooth_at(&s, id)[2]), [0.0; 4]);
+            s.execute("form.prototype.undo", &json!({})).unwrap();
+        }
+        // Even out on the flat sheet, each side 4 mm too far out. First the side goes to (10, 0) and
+        // the corner to ((14 + 0 + 20 + 10) / 4, the same) = (11, 11); then the side goes to
+        // ((20 + 0 + 11 + 11) / 4, 0) and the corner back to (10, 10).
+        s.execute("form.prototype.set_vertices", &json!({"vertices":[sides[0]],"positions":[[14,0,0]]})).unwrap();
+        smooth(&mut s, json!({"vertices":[sides[0],corner],"mode":"even_out","strength":1,"iterations":2}));
+        assert_eq!(sides.map(|id| smooth_at(&s, id)), [[10.5, 0.0, 0.0], [0.0, 10.5, 0.0], [-10.5, 0.0, 0.0], [0.0, -10.5, 0.0]]);
+        assert_eq!([corner, opposite].map(|id| smooth_at(&s, id)), [[10.0, 10.0, 0.0], [-10.0, -10.0, 0.0]]);
     }
     #[test]
     fn smooth_keeps_the_rim_of_a_form_surface() {

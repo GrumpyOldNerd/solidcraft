@@ -294,8 +294,10 @@ onto the end face. It takes one path or loop at a time and no branches.
 Frozen points and the rim of a Form Surface stay while the other points
 slide, also when the slide would move every point of the Form; a selection of
 frozen points only is refused. With
-symmetry on the mirror image slides alike; edges that lie in the mirror plane
-cannot leave it, and that slide is refused. A path that crosses the mirror
+symmetry on the mirror image or the turned copies slide alike. A point on the
+mirror plane or axis slides within it; where the slide would take it off, it
+stays while the others slide. Edges that lie in the mirror plane cannot leave
+it, and that slide is refused. A path that crosses the mirror
 plane but is not its own mirror image can ask a point and its mirror partner
 for places that are not mirror images, as when one ends the path and follows
 the curve while the other lies within it and slides straight; that slide is
@@ -740,7 +742,7 @@ frozen points and the rim of a Form Surface stay too; the points beside a
 frozen point take it into their average where it is. The rim of a capped
 opening is a rim, and the cap follows it. With soft selection on, the points it
 reaches move by their weights, 256 points at most. With symmetry on, the mirror
-image of each point moves with it.
+image or the turned copies of each point move with it.
 
 **Move control points** is on when Smooth opens, whatever the section has.
 With it off the surface points move, and SolidCraft solves for the control

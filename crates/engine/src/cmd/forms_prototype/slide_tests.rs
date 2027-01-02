@@ -184,6 +184,32 @@ fn slide_keeps_mirror_symmetry_and_holds_points_on_the_mirror_plane() {
             "nothing moves: the points are held on the mirror plane or on the fixed rim of a Form Surface"
         );
     }
+    // Nor does a point of it come down on the plane where its slide leads down as well.
+    let middle = id(&s, [0.0; 3]);
+    s.execute("form.prototype.set_vertices", &json!({"vertices":[middle],"positions":[[0,0,6]]})).unwrap();
+    for points in ["control", "surface"] {
+        assert!(refused(&mut s, json!({"edges":edges,"fraction":0.3,"points":points})).starts_with("nothing moves"));
+    }
+}
+
+#[test]
+fn slide_turns_with_a_circular_form_and_holds_the_point_on_its_axis() {
+    let mut s = sheet();
+    s.execute("form.prototype.make_circular", &json!({"axis":2,"sectors":4})).unwrap();
+    let [centre, near] = [0.0, 10.0].map(|x| id(&s, [x, 0.0, 0.0]));
+    let copies = [[0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]].map(|[x, y]| id(&s, [x, y, 0.0]));
+    // The edge slides toward +Y and its copies turn with it. The point on the axis stays, also
+    // where its slide leads down from 6 mm.
+    for height in [0.0, 6.0] {
+        s.execute("form.prototype.set_vertices", &json!({"vertices":[centre],"positions":[[0,0,height]]})).unwrap();
+        s.execute(COMMAND, &json!({"edges":[[centre,near]],"distance":2.5,"path":"straight","points":"control"})).unwrap();
+        assert_eq!([centre, near].map(|id| control(&s, id)), [[0.0, 0.0, height], [10.0, 2.5, 0.0]]);
+        assert_eq!(copies.map(|id| control(&s, id)), [[-2.5, 10.0, 0.0], [-10.0, -2.5, 0.0], [2.5, -10.0, 0.0]]);
+        s.execute("form.prototype.undo", &json!({})).unwrap();
+    }
+    let held = shown(&s, centre);
+    s.execute(COMMAND, &json!({"edges":[[centre,near]],"distance":2.5,"path":"straight","points":"surface"})).unwrap();
+    assert_eq!(shown(&s, centre), held);
 }
 
 #[test]
