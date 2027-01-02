@@ -66,8 +66,10 @@ fn stretch_of(form: &Form, vertices: &[usize], origin: Vec3, direction: Vec3, su
         let points: Vec<Vec3> = form.editable_points(vertices)?.into_iter().filter_map(|id| points.get(id).copied()).collect();
         stretch_along(&points, origin, direction, mirror).ok_or_else(|| refused("the axis needs a finite origin and a direction"))
     };
-    let [from, to] = along(vertices)?;
-    if (to - from).abs() > EPS || vertices.is_empty() {
+    // The rim points of a trim wall alone leave the whole Form's stretch: nothing of it moves.
+    let own: Vec<usize> = vertices.iter().copied().filter(|&id| id < points.len()).collect();
+    let [from, to] = along(&own)?;
+    if (to - from).abs() > EPS || own.is_empty() {
         return Ok([from, to]);
     }
     // One row across the axis, as at a wing's tip, takes its part of the whole Form's stretch: on
@@ -202,6 +204,14 @@ pub(super) fn deform(s: &mut Session, p: &Value) -> Result<Value> {
         _ => stretch_of(form, &args.vertices, origin, direction, surface)?,
     };
     let (from, to) = (args.from.unwrap_or(start), args.to.unwrap_or(end));
+    // Past the other end the stretch would run back over every point, which then takes the whole change.
+    // Points at one place have no other end: they take all of it from either side.
+    let length = end - start;
+    if args.to.is_none() && length.abs() > EPS && (from - end) * length.signum() > EPS {
+        // `+ 0.0` writes a negative zero as zero.
+        let end = (end * 1e6).round() / 1e6 + 0.0;
+        return Err(refused(format!("nothing moves: From lies past the last of the points, which is at {end} mm. Give To as well")));
+    }
     let stretch = AxisStretch::new(form.placement.local_point(origin), form.placement.local_vector(direction), from, to)
         .ok_or_else(|| refused("From and To are the same place on the axis: give two different places"))?;
 
@@ -215,6 +225,7 @@ pub(super) fn deform(s: &mut Session, p: &Value) -> Result<Value> {
     let held = given - ids.len();
 
     let points = own_points(form, surface);
+    let reached = |id: &usize| points.get(*id).is_some_and(|p| stretch.share(*p) > EPS);
     // Where the change by `degrees` takes the points, and with symmetry their partners.
     let placed = |degrees: f64| {
         let (map, turn) = change(&args, stretch, degrees)?;
@@ -222,7 +233,12 @@ pub(super) fn deform(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(symmetry) = &form.symmetry else { return Ok((places, turn)) };
         symmetry.validate(&form.cage).map_err(refused)?;
         let map = symmetry.map().map_err(refused)?;
-        let places = with_images(&points, &symmetry.partners, &map, &places, PARTNER_TOLERANCE).map_err(|torn| {
+        let all = with_images(&points, &symmetry.partners, &map, &places, PARTNER_TOLERANCE).and_then(|all| {
+            // A point that the change reaches and leaves in place, on the axis, does not follow its partner.
+            let led = |(id, to): (&usize, &Vec3)| reached(id) && all.get(id).is_some_and(|p| p.dist(*to) > PARTNER_TOLERANCE);
+            if places.iter().any(led) { Err(Torn::Copies) } else { Ok(all) }
+        });
+        let places = all.map_err(|torn| {
             let what = match torn {
                 Torn::Copies => "a point and its partner would move to places that do not match",
                 Torn::Fixed => "a point on the mirror plane or axis would leave it",
@@ -250,8 +266,7 @@ pub(super) fn deform(s: &mut Session, p: &Value) -> Result<Value> {
     let (edge_turn, rows) =
         turn.map_or(Ok((0.0, None)), |turn| turn_per_edge(form, &edges, stretch, &ids, turn, |degrees| placed(degrees).map(drop)))?;
     // A partner goes along where the change reaches its point, also one on the axis, which stays.
-    let reached = ids.iter().filter(|&&id| points.get(id).is_some_and(|p| stretch.share(*p) > EPS));
-    let (before, edited) = (form.cage.points.clone(), &with_partners(form, reached) | &ids);
+    let (before, edited) = (form.cage.points.clone(), &with_partners(form, ids.iter().filter(|&id| reached(id))) | &ids);
     // Surface points, but for those of a Form Surface, and all points of a refined Form are solved
     // for, and that edit limits how many points it takes. The points that stay are held by it.
     let solved = (surface && form.profile.is_none()) || form.hierarchy.is_some();

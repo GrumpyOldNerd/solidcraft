@@ -233,7 +233,9 @@ pub fn with_images(
     let mut out = places.clone();
     for copies in groups(partners) {
         if let &[fixed] = copies.as_slice() {
-            if let Some(place) = out.get_mut(&fixed) {
+            // One that stays is left where it is, also a hair off the plane.
+            let stays = |place: Vec3| points.get(fixed).is_some_and(|p| p.dist(place) <= EPS);
+            if let Some(place) = out.get_mut(&fixed).filter(|place| !stays(**place)) {
                 if map.distance(*place) > tolerance {
                     return Err(Torn::Fixed);
                 }
@@ -473,6 +475,16 @@ mod tests {
         let along = Vec3::new(0.0, 4.0, 4.0);
         assert_eq!(led(&[(2, along)]), Ok(vec![(2, along)]));
         assert_eq!(led(&[(2, Vec3::new(0.1, 1.0, 0.0))]), Err(Torn::Fixed));
+    }
+
+    /// Within the tolerance of the plane: put onto it when it moves, and only then.
+    #[test]
+    fn a_point_a_hair_off_the_plane_stays_unless_it_moves() {
+        let map = SymmetryMap::Mirror(MirrorPlane::new(Vec3::X, 0.0).unwrap());
+        let hair = |y: f64| Vec3::new(1e-6, y, 0.0);
+        let moved = |y: f64| led(&[hair(1.0)], &[0], &map, &[(0, hair(y))]);
+        assert_eq!(moved(1.0), Ok(vec![(0, hair(1.0))]));
+        assert_eq!(moved(4.0), Ok(vec![(0, Vec3::new(0.0, 4.0, 0.0))]));
     }
 
     /// Three sectors about z, the copies at 0, 120 and 240 degrees: the second one moved out to

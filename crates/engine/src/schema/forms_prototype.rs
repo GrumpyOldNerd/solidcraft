@@ -607,7 +607,8 @@ pub struct Deform {
     /// place on the axis take the range of the whole Form, which runs toward them.
     pub from: Option<f64>,
     /// Where the change is complete; everything past it takes all of it. Below `from`, the change
-    /// grows the other way along the axis. Omitted: the other end of the points.
+    /// grows the other way along the axis. Omitted: the other end of the points; refused where `from`
+    /// lies past it.
     pub to: Option<f64>,
     /// Twist and bend: degrees reached at `to` (0 when omitted). They grow evenly from 0 at `from`.
     /// Twist turns right-handed about the axis's direction. Bend turns toward `direction`, a

@@ -205,6 +205,61 @@ fn a_twist_that_the_mirror_cannot_follow_is_refused() {
     assert!(near(now[right], [40.0, 8.660254038, 5.0]) && near(now[left], [40.0, -8.660254038, 5.0]), "{:?} {:?}", now[right], now[left]);
 }
 
+/// A sheet one face wide, mirrored across its width, about the line along one of its sides: that side
+/// stays and the other moves, so they are no images of each other any more. Alone, the side that
+/// moves takes the other along, as in a drag, and the one on the line has nothing to do.
+#[test]
+fn a_side_on_the_axis_is_not_led_by_the_other() {
+    let side = json!({"origin":[0, 10, 0],"dir":[1, 0, 0]});
+    for change in [json!({"type":"taper","scale":0.5}), json!({"type":"taper","scale":0.4}), json!({"type":"twist","angle":30})] {
+        let mut s = sheet(80.0, 20.0, [4, 1]);
+        s.execute("form.prototype.symmetry", &json!({"axis":1})).unwrap();
+        let mut given = change.clone();
+        given["line"] = side.clone();
+        let refused = refusal(&mut s, given.clone());
+        assert!(refused.starts_with("this breaks the Form's symmetry: a point and its partner"), "{change}: {refused}");
+        let tip = [id(&s, [40.0, -10.0, 0.0]), id(&s, [40.0, 10.0, 0.0])];
+        (given["from"], given["to"], given["vertices"]) = (json!(-40), json!(40), json!([tip[1]]));
+        assert!(refusal(&mut s, given.clone()).starts_with("nothing moves: "));
+        given["vertices"] = json!([tip[0]]);
+        assert_eq!(deform(&mut s, given)["deform"]["moved"], 2);
+        form(&s).symmetry.as_ref().unwrap().validate_reflection(&form(&s).cage).unwrap();
+    }
+}
+
+/// From alone at x = 50, past the wing's end at 40, where nothing is left to move. With To the other
+/// way it turns every point, as asked. Below its end a row at the left tip runs the other way.
+#[test]
+fn a_range_that_starts_past_the_points_needs_its_end() {
+    let mut s = wing();
+    let refused = refusal(&mut s, json!({"type":"twist","axis":0,"from":50,"angle":30}));
+    assert!(refused.contains("From lies past the last of the points, which is at 40 mm"), "{refused}");
+    let row = [id(&s, [-40.0, -10.0, 0.0]), id(&s, [-40.0, 10.0, 0.0])];
+    let refused = refusal(&mut s, json!({"type":"twist","axis":0,"from":-50,"angle":30,"vertices":row}));
+    assert!(refused.contains("which is at -40 mm"), "{refused}");
+    assert_eq!(deform(&mut s, json!({"type":"twist","axis":0,"from":30,"angle":30}))["deform"]["moved"], 2);
+    let mut s = wing();
+    let reply = deform(&mut s, json!({"type":"taper","axis":0,"from":50,"to":40,"scale":0.5}));
+    assert_eq!(reply["deform"]["moved"], 10);
+}
+
+/// Along its normal a sheet lies at one place, up to rounding once it is placed. From on either side
+/// of it moves the points alike, and none is past the other end.
+#[test]
+fn a_range_from_either_side_of_a_flat_form_moves_it() {
+    let placed = json!({"matrix":[[0.6,0,0.8,0],[0.48,0.8,-0.36,0],[-0.64,0.6,0.48,0],[11.3,-7.7,23.1,1]]});
+    for matrix in [None, Some(&placed)] {
+        for from in [5, -5] {
+            let mut s = sheet(80.0, 20.0, [4, 2]);
+            if let Some(matrix) = matrix {
+                s.execute("form.prototype.transform", matrix).unwrap();
+            }
+            let reply = deform(&mut s, json!({"type":"twist","axis":2,"from":from,"angle":20,"vertices":[0, 3, 11]}));
+            assert_eq!(reply["deform"]["moved"], 3, "{from}");
+        }
+    }
+}
+
 /// Eight copies around Z, 20 and 12 mm out, at z = -15 and 15: 30 degrees over the height turn the
 /// upper rings, (20, 0, 15) to (17.320508, 10, 15), and half the size takes that point to (10, 0, 15).
 /// About X, and in a bend, the copies would part.
@@ -330,8 +385,12 @@ fn the_rim_of_a_trim_wall_is_left_out() {
     ] {
         let mut rim = given.clone();
         rim["vertices"] = json!([wall, wall + 1]);
-        let refused = refusal(&mut s, rim);
-        assert!(refused.starts_with("nothing moves: "), "{refused}");
+        assert!(refusal(&mut s, rim.clone()).starts_with("nothing moves: frozen points and the rim"));
+        // Without a range it is that of the Form, which the panel starts with.
+        rim.as_object_mut().unwrap().retain(|key, _| !["from", "to"].contains(&key.as_str()));
+        assert!(refusal(&mut s, rim).starts_with("nothing moves: frozen points and the rim"));
+        let range = |ids: &[usize]| super::deform_stretch(&s, Some(0), None, ids, false).unwrap();
+        assert_eq!(range(&[wall, wall + 1]), range(&[]));
         deform(&mut s, given);
         let now = form(&s).control_positions();
         assert!(near(now[corner], to), "{:?}", now[corner]);
